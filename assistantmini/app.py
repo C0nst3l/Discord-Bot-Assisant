@@ -97,6 +97,8 @@ MODULE_LABELS = {
 MODULE_COMMANDS = {
     "giveaways": {
         "giveaway-create",
+        "giveaway-list",
+        "giveaway-end",
         "giveaway-reroll",
         "giveaway-role-entry",
         "giveaway-role-entry-remove",
@@ -104,6 +106,7 @@ MODULE_COMMANDS = {
     },
     "levelling": {
         "level",
+        "level-leaderboard",
         "level-set",
         "level-xp-add",
         "level-xp-remove",
@@ -146,6 +149,7 @@ MODULE_COMMANDS = {
     },
     "reaction_roles": {
         "reaction-role-new",
+        "reaction-role-list",
         "reaction-role-remove",
     },
     "autorole": {
@@ -1019,6 +1023,60 @@ def get_giveaway_ticket_count(giveaway: dict):
     )
 
 
+def get_active_giveaways_for_guild(guild_id: int):
+    active_giveaways = []
+    for giveaway_id, giveaway in giveaways.items():
+        if not isinstance(giveaway, dict):
+            print(
+                f"[GIVEAWAY {giveaway_id}] Invalid saved giveaway data."
+            )
+            continue
+
+        try:
+            belongs_to_guild = int(giveaway.get("guild_id")) == guild_id
+        except (TypeError, ValueError):
+            print(
+                f"[GIVEAWAY {giveaway_id}] Invalid saved guild ID."
+            )
+            continue
+
+        if not belongs_to_guild or giveaway.get("completed_at") is not None:
+            continue
+
+        if not validate_giveaway(giveaway_id, giveaway):
+            continue
+
+        end_time = float(giveaway["end_time"])
+        if not math.isfinite(end_time) or not 0 <= end_time <= 253402300799:
+            print(
+                f"[GIVEAWAY {giveaway_id}] Invalid saved end time."
+            )
+            continue
+
+        if giveaway.get("id") != giveaway_id:
+            print(
+                f"[GIVEAWAY {giveaway_id}] Saved giveaway ID does not match "
+                "its record key."
+            )
+            continue
+
+        if (
+            not isinstance(giveaway.get("prize"), str)
+            or not isinstance(giveaway.get("host_name"), str)
+        ):
+            print(
+                f"[GIVEAWAY {giveaway_id}] Invalid saved prize or host."
+            )
+            continue
+
+        active_giveaways.append((giveaway_id, giveaway))
+
+    active_giveaways.sort(
+        key=lambda entry: (float(entry[1]["end_time"]), entry[0])
+    )
+    return active_giveaways
+
+
 # ============================================================
 # EMBEDS
 # ============================================================
@@ -1173,6 +1231,40 @@ def create_finished_embed(
         embed,
         guild_id
     )
+
+
+def create_cancelled_giveaway_embed(giveaway: dict):
+    guild_id = int(giveaway["guild_id"])
+    settings = get_server_settings(guild_id)
+    embed = discord.Embed(
+        title="Giveaway Cancelled",
+        description="This giveaway ended without a prize draw.",
+        colour=discord.Colour(
+            settings.get("colour", 0x44C2A1)
+        )
+    )
+    embed.add_field(
+        name="Prize",
+        value=giveaway["prize"][:MAX_FIELD_VALUE_LENGTH],
+        inline=False
+    )
+    embed.add_field(
+        name="Host",
+        value=giveaway["host_name"][:MAX_FIELD_VALUE_LENGTH],
+        inline=True
+    )
+    embed.add_field(
+        name="Entries",
+        value=str(get_giveaway_ticket_count(giveaway)),
+        inline=True
+    )
+    embed.add_field(
+        name="Result",
+        value="Cancelled; no winner was selected.",
+        inline=False
+    )
+    embed.set_footer(text=f"Giveaway ID: {giveaway['id']}")
+    return add_premium_footer(embed, guild_id)
 
 
 # ============================================================
@@ -1862,6 +1954,13 @@ async def enter_giveaway(
         )
 
         if giveaway is None:
+            await interaction.response.send_message(
+                "❌ This giveaway is no longer active.",
+                ephemeral=True
+            )
+            return
+
+        if giveaway.get("completed_at") is not None:
             await interaction.response.send_message(
                 "❌ This giveaway is no longer active.",
                 ephemeral=True
@@ -4511,6 +4610,131 @@ async def reaction_role_remove_command(
 
 
 @client.tree.command(
+    name="reaction-role-list",
+    description="List this server's Reaction Role messages."
+)
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+async def reaction_role_list_command(
+    interaction: discord.Interaction
+):
+    if (
+        interaction.guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "You need the Administrator permission to list Reaction Role "
+            "messages.",
+            ephemeral=True
+        )
+        return
+
+    guild = interaction.guild
+    lock = reaction_role_locks.setdefault(guild.id, asyncio.Lock())
+    async with lock:
+        settings = get_server_settings(guild.id)
+        messages = get_reaction_role_messages(settings)
+        if messages is None:
+            print(
+                f"[REACTION ROLES] Invalid saved message settings for "
+                f"guild {guild.id}."
+            )
+            await interaction.response.send_message(
+                "Reaction Role settings are invalid. Please contact an "
+                "administrator.",
+                ephemeral=True
+            )
+            return
+
+        list_entries = []
+        if messages:
+            for message_id, message_data in sorted(
+                messages.items(),
+                key=lambda entry: int(entry[0])
+            ):
+                title = message_data.get("title")
+                if not isinstance(title, str) or not title.strip():
+                    title = "Reaction Role Message"
+                title = discord.utils.escape_markdown(title.strip())[:256]
+
+                channel_id = message_data.get("channel_id")
+                channel = None
+                if isinstance(channel_id, str) and channel_id.isdecimal():
+                    channel = guild.get_channel_or_thread(int(channel_id))
+                    channel_label = (
+                        channel.mention
+                        if channel is not None
+                        else f"Channel ID: `{channel_id}`"
+                    )
+                    jump_link = (
+                        f"https://discord.com/channels/{guild.id}/"
+                        f"{channel_id}/{message_id}"
+                    )
+                    message_link = f"[Open message]({jump_link})"
+                else:
+                    print(
+                        f"[REACTION ROLES] Invalid channel ID for message "
+                        f"{message_id} in guild {guild.id}."
+                    )
+                    channel_label = "Channel unavailable"
+                    message_link = "Message link unavailable"
+
+                list_entries.append((
+                    title,
+                    (
+                        f"Channel: {channel_label}\n"
+                        f"Message ID: `{message_id}`\n"
+                        f"{message_link}"
+                    )
+                ))
+
+    if not list_entries:
+        embed = discord.Embed(
+            title="Reaction Role Messages",
+            description=(
+                "There are no registered Reaction Role messages in this "
+                "server."
+            ),
+            colour=discord.Colour(0xffffff)
+        )
+        add_premium_footer(embed, guild.id)
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
+
+    page_size = 10
+    page_count = (len(list_entries) + page_size - 1) // page_size
+    for page_index in range(page_count):
+        embed = discord.Embed(
+            title=(
+                f"Reaction Role Messages ({page_index + 1}/{page_count})"
+                if page_count > 1
+                else "Reaction Role Messages"
+            ),
+            colour=discord.Colour(0xffffff)
+        )
+        for title, entry_description in list_entries[
+            page_index * page_size:(page_index + 1) * page_size
+        ]:
+            embed.add_field(
+                name=title,
+                value=entry_description,
+                inline=False
+            )
+        add_premium_footer(embed, guild.id)
+        if page_index == 0:
+            await interaction.response.send_message(
+                embed=embed,
+                ephemeral=True
+            )
+        else:
+            await interaction.followup.send(
+                embed=embed,
+                ephemeral=True
+            )
+
+
+@client.tree.command(
     name="autorole-add",
     description="Give a role to members when they join this server."
 )
@@ -5428,6 +5652,307 @@ async def giveaway_create(
     )
 
 
+async def giveaway_id_autocomplete(
+    interaction: discord.Interaction,
+    current: str
+) -> list[app_commands.Choice[str]]:
+    guild = interaction.guild
+    if (
+        guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        return []
+
+    query = current.casefold().strip()
+    choices = []
+    for giveaway_id, giveaway in get_active_giveaways_for_guild(guild.id):
+        prize = giveaway["prize"]
+        if (
+            query
+            and query not in giveaway_id.casefold()
+            and query not in prize.casefold()
+        ):
+            continue
+
+        channel = guild.get_channel_or_thread(int(giveaway["channel_id"]))
+        channel_name = (
+            channel.name
+            if channel is not None
+            else f"channel {giveaway['channel_id']}"
+        )
+        prize_label = discord.utils.escape_mentions(prize).replace("\n", " ")
+        choice_name = (
+            f"{prize_label[:55]} | {channel_name[:25]} | "
+            f"{giveaway_id[:12]}"
+        )
+        choices.append(
+            app_commands.Choice(name=choice_name[:100], value=giveaway_id)
+        )
+        if len(choices) == 25:
+            break
+
+    return choices
+
+
+@client.tree.command(
+    name="giveaway-list",
+    description="List this server's active giveaways."
+)
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+async def giveaway_list_command(interaction: discord.Interaction):
+    guild = interaction.guild
+    if (
+        guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "You need the Administrator permission to list giveaways.",
+            ephemeral=True
+        )
+        return
+
+    active_giveaways = get_active_giveaways_for_guild(guild.id)
+    if not active_giveaways:
+        embed = discord.Embed(
+            title="Active Giveaways",
+            description="There are no active giveaways in this server.",
+            colour=discord.Colour(0xffffff)
+        )
+        add_premium_footer(embed, guild.id)
+        await interaction.response.send_message(
+            embed=embed,
+            ephemeral=True
+        )
+        return
+
+    page_size = 15
+    page_count = (len(active_giveaways) + page_size - 1) // page_size
+    for page_index in range(page_count):
+        page_giveaways = active_giveaways[
+            page_index * page_size:(page_index + 1) * page_size
+        ]
+        embed = discord.Embed(
+            title=(
+                f"Active Giveaways ({page_index + 1}/{page_count})"
+                if page_count > 1
+                else "Active Giveaways"
+            ),
+            colour=discord.Colour(0xffffff)
+        )
+        for giveaway_id, giveaway in page_giveaways:
+            channel = guild.get_channel_or_thread(
+                int(giveaway["channel_id"])
+            )
+            channel_label = (
+                channel.mention
+                if channel is not None
+                else f"Channel ID: `{giveaway['channel_id']}`"
+            )
+            prize_label = discord.utils.escape_markdown(
+                discord.utils.escape_mentions(giveaway["prize"])
+            ).replace("\n", " ")
+            embed.add_field(
+                name=prize_label[:256] or "Giveaway",
+                value=(
+                    f"Giveaway ID: `{giveaway_id}`\n"
+                    f"Channel: {channel_label}\n"
+                    f"Ends: <t:{int(float(giveaway['end_time']))}:R>"
+                ),
+                inline=False
+            )
+
+        add_premium_footer(embed, guild.id)
+        if page_index == 0:
+            await interaction.response.send_message(
+                embed=embed,
+                ephemeral=True
+            )
+        else:
+            await interaction.followup.send(
+                embed=embed,
+                ephemeral=True
+            )
+
+
+@client.tree.command(
+    name="giveaway-end",
+    description="Cancel an active giveaway without drawing a winner."
+)
+@app_commands.describe(
+    giveaway_id="Select an active giveaway by its prize, channel, or ID."
+)
+@app_commands.autocomplete(giveaway_id=giveaway_id_autocomplete)
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+async def giveaway_end_command(
+    interaction: discord.Interaction,
+    giveaway_id: str
+):
+    guild = interaction.guild
+    if (
+        guild is None
+        or not isinstance(interaction.user, discord.Member)
+        or not interaction.user.guild_permissions.administrator
+    ):
+        await interaction.response.send_message(
+            "You need the Administrator permission to end giveaways.",
+            ephemeral=True
+        )
+        return
+
+    giveaway_id = giveaway_id.strip().lower()
+    await interaction.response.defer(ephemeral=True, thinking=True)
+
+    lock = get_giveaway_lock(giveaway_id)
+    async with lock:
+        giveaway = giveaways.get(giveaway_id)
+        if (
+            giveaway is None
+            or not isinstance(giveaway, dict)
+            or giveaway.get("completed_at") is not None
+        ):
+            await interaction.followup.send(
+                "That giveaway is not active in this server.",
+                ephemeral=True
+            )
+            return
+
+        if not validate_giveaway(giveaway_id, giveaway):
+            await interaction.followup.send(
+                "The saved giveaway data is invalid. Please contact an "
+                "administrator.",
+                ephemeral=True
+            )
+            return
+
+        if (
+            not isinstance(giveaway.get("prize"), str)
+            or not giveaway["prize"]
+            or not isinstance(giveaway.get("host_name"), str)
+            or not giveaway["host_name"]
+        ):
+            await interaction.followup.send(
+                "The saved giveaway data is invalid. Please contact an "
+                "administrator.",
+                ephemeral=True
+            )
+            return
+
+        if int(giveaway["guild_id"]) != guild.id:
+            await interaction.followup.send(
+                "That giveaway is not active in this server.",
+                ephemeral=True
+            )
+            return
+
+        cancelled_at = time.time()
+        cancelled_giveaway = {
+            **giveaway,
+            "cancelled_at": cancelled_at,
+            "completed_at": cancelled_at,
+            "winner_id": None,
+        }
+        giveaways[giveaway_id] = cancelled_giveaway
+        if not save_json(GIVEAWAY_FILE, giveaways):
+            giveaways[giveaway_id] = giveaway
+            await interaction.followup.send(
+                "The giveaway could not be cancelled because its status "
+                "could not be saved. Please try again.",
+                ephemeral=True
+            )
+            return
+
+        task = giveaway_tasks.get(giveaway_id)
+        if task is not None and not task.done():
+            task.cancel()
+        giveaway_tasks.pop(giveaway_id, None)
+
+        public_update_succeeded = False
+        public_update_error = None
+        channel = guild.get_channel_or_thread(
+            int(cancelled_giveaway["channel_id"])
+        )
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(
+                    int(cancelled_giveaway["channel_id"])
+                )
+            except discord.NotFound as error:
+                public_update_error = error
+            except discord.Forbidden as error:
+                public_update_error = error
+            except discord.HTTPException as error:
+                public_update_error = error
+
+        if isinstance(channel, discord.abc.Messageable):
+            message = None
+            message_id = cancelled_giveaway.get("message_id")
+            if isinstance(message_id, (int, str)) and str(message_id).isdigit():
+                try:
+                    message = await channel.fetch_message(int(message_id))
+                except discord.NotFound:
+                    pass
+                except discord.Forbidden as error:
+                    public_update_error = error
+                except discord.HTTPException as error:
+                    public_update_error = error
+
+            if message is not None:
+                try:
+                    await message.edit(
+                        embed=create_cancelled_giveaway_embed(
+                            cancelled_giveaway
+                        ),
+                        view=None
+                    )
+                    public_update_succeeded = True
+                except discord.NotFound as error:
+                    public_update_error = error
+                except discord.Forbidden as error:
+                    public_update_error = error
+                except discord.HTTPException as error:
+                    public_update_error = error
+
+            if not public_update_succeeded:
+                cancellation_notice = (
+                    f"Giveaway cancelled: **"
+                    f"{discord.utils.escape_mentions(cancelled_giveaway['prize'])}**. "
+                    f"No winner was selected. Giveaway ID: `{giveaway_id}`."
+                )
+                try:
+                    await channel.send(
+                        cancellation_notice,
+                        allowed_mentions=discord.AllowedMentions.none()
+                    )
+                    public_update_succeeded = True
+                except discord.Forbidden as error:
+                    public_update_error = error
+                except discord.HTTPException as error:
+                    public_update_error = error
+
+        if public_update_succeeded:
+            await interaction.followup.send(
+                f"Giveaway `{giveaway_id}` was cancelled. No winner was "
+                "selected, and its history will be retained for 48 hours.",
+                ephemeral=True
+            )
+        else:
+            print(
+                f"[GIVEAWAY {giveaway_id}] Cancellation was saved, but the "
+                f"public post could not be updated: {public_update_error}"
+            )
+            await interaction.followup.send(
+                f"Giveaway `{giveaway_id}` was cancelled and no winner will "
+                "be selected, but I couldn't update or announce the "
+                "cancellation in its channel. Please update the public post "
+                "manually.",
+                ephemeral=True
+            )
+
+
 @client.tree.command(
     name="giveaway-reroll",
     description="Pick a replacement winner for a completed giveaway."
@@ -5503,6 +6028,13 @@ async def giveaway_reroll_command(
         if giveaway is None or not validate_giveaway(giveaway_id, giveaway):
             await interaction.followup.send(
                 "The saved giveaway data is unavailable or invalid.",
+                ephemeral=True
+            )
+            return
+
+        if giveaway.get("cancelled_at") is not None:
+            await interaction.followup.send(
+                "Cancelled giveaways cannot be rerolled.",
                 ephemeral=True
             )
             return
@@ -7881,6 +8413,112 @@ async def guild_level_command(interaction: discord.Interaction):
     )
     add_premium_footer(embed, interaction.guild.id)
     await interaction.response.send_message(embed=embed)
+
+
+@client.tree.command(
+    name="level-leaderboard",
+    description="Show this server's top 10 members by level."
+)
+@app_commands.guild_only()
+async def guild_level_leaderboard_command(
+    interaction: discord.Interaction
+):
+    guild = interaction.guild
+    if guild is None:
+        await interaction.response.send_message(
+            "This command can only be used in a server.",
+            ephemeral=True
+        )
+        return
+
+    guild_id = str(guild.id)
+    async with guild_leveling_lock:
+        _, saved_members, _ = get_guild_leveling_progress(
+            guild_id,
+            str(interaction.user.id)
+        )
+        ranked_users = []
+        for user_id, user_data in saved_members.items():
+            if not user_id.isdecimal() or not isinstance(user_data, dict):
+                print(
+                    f"[LEVELING] Skipping invalid leaderboard entry "
+                    f"{user_id!r} in guild {guild_id}."
+                )
+                continue
+
+            level = user_data.get("level", 0)
+            experience = user_data.get("xp", 0)
+            if (
+                not isinstance(level, int)
+                or isinstance(level, bool)
+                or level < 0
+                or not isinstance(experience, int)
+                or isinstance(experience, bool)
+                or not 0 <= experience < get_guild_level_xp_required(level)
+            ):
+                print(
+                    f"[LEVELING] Skipping invalid level progress for user "
+                    f"{user_id} in guild {guild_id}."
+                )
+                continue
+
+            ranked_users.append((int(user_id), level, experience))
+
+    ranked_users.sort(key=lambda entry: (-entry[1], -entry[2], entry[0]))
+
+    leaderboard_lines = []
+    for user_id, level, experience in ranked_users:
+        member = guild.get_member(user_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(user_id)
+            except discord.NotFound:
+                continue
+            except discord.Forbidden as error:
+                print(
+                    f"[LEVELING] Could not verify leaderboard member "
+                    f"{user_id} in guild {guild_id}: {error}"
+                )
+                await interaction.response.send_message(
+                    "The leaderboard could not be verified right now. "
+                    "Please try again later.",
+                    ephemeral=True
+                )
+                return
+            except discord.HTTPException as error:
+                print(
+                    f"[LEVELING] Could not verify leaderboard member "
+                    f"{user_id} in guild {guild_id}: {error}"
+                )
+                await interaction.response.send_message(
+                    "The leaderboard could not be verified right now. "
+                    "Please try again later.",
+                    ephemeral=True
+                )
+                return
+
+        display_name = discord.utils.escape_markdown(member.display_name)
+        leaderboard_lines.append(
+            f"#{len(leaderboard_lines) + 1} {display_name} | "
+            f"Level {level} ({experience} XP)"
+        )
+        if len(leaderboard_lines) == 10:
+            break
+
+    embed = discord.Embed(
+        title="Level Leaderboard",
+        description=(
+            "\n".join(leaderboard_lines)
+            if leaderboard_lines
+            else "No server members are available to rank yet."
+        ),
+        colour=discord.Colour(0xffffff)
+    )
+    add_premium_footer(embed, guild.id)
+    await interaction.response.send_message(
+        embed=embed,
+        ephemeral=False
+    )
 # ============================================================
 # Module Levelling
 # ============================================================
@@ -10579,7 +11217,8 @@ async def admin_help_command(
             "for each role, and choose whether members can take one or "
             "multiple roles. One-role mode requires Manage Messages. "
             "Administrators only; 10 messages per server, or 20 with "
-            "Premium. Use /reaction-role-remove to delete one."
+            "Premium. Use /reaction-role-list to view message IDs and "
+            "/reaction-role-remove to delete one."
         ),
         inline=False
     )
@@ -10598,7 +11237,9 @@ async def admin_help_command(
         value=(
             "Create a giveaway.\n"
             "Administrators only.\n"
-            "`/giveaway-reroll`, `/giveaway-role-entry` (2 Per Server/ 10 Premium), `/giveaway-role-entry-remove`, `/giveaway-role-entry-list`"
+            "`/giveaway-list`, `/giveaway-end`, `/giveaway-reroll`, "
+            "`/giveaway-role-entry` (2 Per Server/10 Premium), "
+            "`/giveaway-role-entry-remove`, `/giveaway-role-entry-list`."
         ),
         inline=False
     )
@@ -10606,7 +11247,8 @@ async def admin_help_command(
     embed.add_field(
         name="/level-channel-exclude",
         value="Add channels excluded from level experience. Administrators only.\n"
-        "`/level-channel-exclude-remove`, `/level-channel-exclude-list`, "
+        "`/level-leaderboard`, `/level-channel-exclude-remove`, "
+        "`/level-channel-exclude-list`, "
         "`/level-set`, `/level-xp-add`, `/level-xp-remove`.\n"
         "Level rewards: `/level-role-add`, `/level-role-list`, "
         "`/level-role-remove` (10 rewards per server, 20 with Premium).",
