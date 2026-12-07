@@ -11,11 +11,9 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import cast
 
 import discord
 from discord import app_commands
-from discord.types.command import ApplicationCommand as ApplicationCommandPayload
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
 
@@ -1285,44 +1283,6 @@ def create_cancelled_giveaway_embed(giveaway: dict):
 
 class AssistantMiniCommandTree(app_commands.CommandTree):
 
-    async def sync_wordle_command(self):
-        command = self.get_command("am-wordle")
-        if command is None:
-            raise RuntimeError(
-                "The /am-wordle application command is not registered locally."
-            )
-
-        application_id = self.client.application_id
-        if application_id is None:
-            raise RuntimeError(
-                "Cannot sync /am-wordle before Discord provides the application ID."
-            )
-
-        registered_commands = await self.fetch_commands()
-        existing_command = next(
-            (
-                registered
-                for registered in registered_commands
-                if registered.name == command.name
-                and registered.type.value
-                == discord.AppCommandType.chat_input.value
-            ),
-            None
-        )
-        payload = command.to_dict(self)
-
-        if existing_command is None:
-            await self._http.upsert_global_command(
-                application_id,
-                cast(ApplicationCommandPayload, payload)
-            )
-        else:
-            await self._http.edit_global_command(
-                application_id,
-                existing_command.id,
-                payload
-            )
-
     async def interaction_check(
         self,
         interaction: discord.Interaction
@@ -1439,21 +1399,10 @@ class AssistantMini(discord.Client):
 
         self.add_view(VerificationView())
 
-        try:
-            await self.tree.sync()
-        except discord.HTTPException as error:
-            if error.code != 50240:
-                raise
-
-            await self.tree.sync_wordle_command()
-            print(
-                "[COMMANDS] Synced /am-wordle individually to preserve "
-                "the Activity Entry Point command."
-            )
-        else:
-            print(
-                "[COMMANDS] Synced application commands."
-            )
+        await self.tree.sync()
+        print(
+            "[COMMANDS] Synced application commands."
+        )
 
         self.premium_sync_task = asyncio.create_task(
             self.sync_premium_entitlements()
@@ -12052,34 +12001,6 @@ async def on_message(message: discord.Message):
         await message.channel.send(
             embed=embed
         )
-
-
-# ============================================================
-# WORDLE ACTIVITY
-# ============================================================
-
-
-@client.tree.command(
-    name="am-wordle",
-    description="Launch the AssistantMini Wordle Activity."
-)
-@app_commands.guild_only()
-async def am_wordle_command(interaction: discord.Interaction):
-    try:
-        await interaction.response.launch_activity()
-    except discord.HTTPException as error:
-        print(
-            f"[WORDLE] Could not launch the Activity in guild "
-            f"{interaction.guild_id}: {error}"
-        )
-        message = (
-            "I couldn't launch the Wordle Activity. Make sure Activities are "
-            "enabled and configured for the AssistantMini application."
-        )
-        if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
-        else:
-            await interaction.response.send_message(message, ephemeral=True)
 
 
 # ============================================================
