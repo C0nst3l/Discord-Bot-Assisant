@@ -22,6 +22,7 @@ LONDON_TIMEZONE = ZoneInfo("Europe/London")
 
 WORD_LENGTH = 5
 MAX_GUESSES = 6
+WORD_LIST_FILENAME = "dg_wordle_words.json"
 IMAGE_WIDTH = 340
 BACKGROUND = "#121213"
 EMPTY_TILE = "#121213"
@@ -36,6 +37,24 @@ _user_locks: dict[int, asyncio.Lock] = {}
 
 class WordListError(ValueError):
     pass
+
+
+def _word_list_candidates() -> list[Path]:
+    module_directory = Path(__file__).resolve().parent
+    candidates = [
+        DATA_DIRECTORY / WORD_LIST_FILENAME,
+        module_directory / "assistantminidata" / WORD_LIST_FILENAME,
+        Path.cwd() / "assistantminidata" / WORD_LIST_FILENAME,
+    ]
+    return list(dict.fromkeys(candidates))
+
+
+def _word_list_path() -> Path:
+    candidates = _word_list_candidates()
+    return next(
+        (path for path in candidates if path.is_file()),
+        candidates[0],
+    )
 
 
 def normalize_word_list(data: object) -> list[str]:
@@ -68,10 +87,15 @@ def normalize_word_list(data: object) -> list[str]:
 
 
 def load_words() -> list[str]:
+    word_list_path = _word_list_path()
     try:
-        with WORD_LIST_FILE.open("r", encoding="utf-8") as file:
+        with word_list_path.open("r", encoding="utf-8") as file:
             return normalize_word_list(json.load(file))
     except FileNotFoundError as error:
+        checked_paths = ", ".join(
+            str(path) for path in _word_list_candidates()
+        )
+        print(f"[WORDLE] Word list not found. Checked: {checked_paths}")
         raise WordListError(
             "The Wordle word list is missing. Add 5-letter words to "
             "`assistantminidata/dg_wordle_words.json`."

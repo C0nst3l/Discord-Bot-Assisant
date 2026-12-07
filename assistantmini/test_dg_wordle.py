@@ -9,6 +9,7 @@ from dg_wordle import (
     _load_game,
     _save_game,
     get_daily_answer,
+    load_words,
     normalize_word_list,
     render_board,
     score_guess,
@@ -44,6 +45,20 @@ class WordleWordListTests(unittest.TestCase):
     def test_rejects_non_five_letter_entries(self):
         with self.assertRaises(ValueError):
             normalize_word_list(["four"])
+
+    def test_loads_word_list_from_module_sibling_data_folder(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            module_directory = root / "assistantmini"
+            fallback_directory = module_directory / "assistantminidata"
+            fallback_directory.mkdir(parents=True)
+            (fallback_directory / "dg_wordle_words.json").write_text(
+                '["apple"]',
+                encoding="utf-8",
+            )
+            with patch("dg_wordle.__file__", str(module_directory / "dg_wordle.py")):
+                with patch("dg_wordle.DATA_DIRECTORY", root / "missing"):
+                    self.assertEqual(load_words(), ["apple"])
 
     def test_daily_word_is_selected_deterministically_from_list_order(self):
         words = ["apple", "grape", "peach"]
