@@ -1,2 +1,8 @@
 .env
 message_log_cache.sqlite3
+__pycache__/
+*.py[cod]
+node_modules/
+assistantmini/wordle_activity/dist/
+assistantmini/wordle_activity/.env.local
+assistantminidata/wordle.db*

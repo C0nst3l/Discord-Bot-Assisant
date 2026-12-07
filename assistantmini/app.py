@@ -11995,6 +11995,34 @@ async def on_message(message: discord.Message):
 
 
 # ============================================================
+# WORDLE ACTIVITY
+# ============================================================
+
+
+@client.tree.command(
+    name="am-wordle",
+    description="Launch the AssistantMini Wordle Activity."
+)
+@app_commands.guild_only()
+async def am_wordle_command(interaction: discord.Interaction):
+    try:
+        await interaction.response.launch_activity()
+    except discord.HTTPException as error:
+        print(
+            f"[WORDLE] Could not launch the Activity in guild "
+            f"{interaction.guild_id}: {error}"
+        )
+        message = (
+            "I couldn't launch the Wordle Activity. Make sure Activities are "
+            "enabled and configured for the AssistantMini application."
+        )
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+
+
+# ============================================================
 # COMMAND ERROR HANDLER
 # ============================================================
 
