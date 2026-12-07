@@ -57,6 +57,28 @@ def _word_list_path() -> Path:
     )
 
 
+def _log_missing_word_list() -> None:
+    print(
+        f"[WORDLE] Runtime cwd: {Path.cwd()}; module: "
+        f"{Path(__file__).resolve()}"
+    )
+    for path in _word_list_candidates():
+        try:
+            wordle_entries = sorted(
+                entry.name
+                for entry in path.parent.iterdir()
+                if "wordle" in entry.name.casefold()
+            )
+            print(
+                f"[WORDLE] Directory {path.parent} exists="
+                f"{path.parent.is_dir()}; Wordle entries={wordle_entries}"
+            )
+        except OSError as error:
+            print(
+                f"[WORDLE] Could not inspect {path.parent}: {error}"
+            )
+
+
 def normalize_word_list(data: object) -> list[str]:
     if not isinstance(data, list):
         raise WordListError(
@@ -96,6 +118,7 @@ def load_words() -> list[str]:
             str(path) for path in _word_list_candidates()
         )
         print(f"[WORDLE] Word list not found. Checked: {checked_paths}")
+        _log_missing_word_list()
         raise WordListError(
             "The Wordle word list is missing. Add 5-letter words to "
             "`assistantminidata/dg_wordle_words.json`."
