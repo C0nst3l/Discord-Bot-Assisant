@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 from discord import app_commands
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 DATA_DIRECTORY = Path(__file__).resolve().parent.parent / "assistantminidata"
@@ -24,15 +24,19 @@ WORD_LENGTH = 5
 MAX_GUESSES = 6
 WORD_LIST_FILENAME = "dg_wordle_words.json"
 IMAGE_WIDTH = 340
-BACKGROUND = "#121213"
-EMPTY_TILE = "#121213"
-EMPTY_BORDER = "#3a3a3c"
-CORRECT = "#538d4e"
-PRESENT = "#b59f3b"
-ABSENT = "#3a3a3c"
-KEYBOARD = "#818384"
+BACKGROUND = "#0b1118"
+PANEL = "#111b26"
+PANEL_BORDER = "#334454"
+PANEL_INNER_BORDER = "#243240"
+EMPTY_TILE = "#182532"
+EMPTY_BORDER = "#364859"
+CORRECT = "#369169"
+PRESENT = "#be9138"
+ABSENT = "#374554"
+KEYBOARD = "#4a5b6c"
 
 _user_locks: dict[int, asyncio.Lock] = {}
+_pending_invalid_notices: dict[int, discord.Message] = {}
 
 
 class WordListError(ValueError):
@@ -325,20 +329,54 @@ def _font(size: int) -> Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]:
 
 
 def render_board(guesses: list[str], answer: str) -> Image.Image:
-    tile_size = 48
-    tile_gap = 6
+    tile_size = 44
+    tile_gap = 5
     side_margin = (IMAGE_WIDTH - (WORD_LENGTH * tile_size + (WORD_LENGTH - 1) * tile_gap)) // 2
-    board_top = 20
+    board_top = 75
     board_height = MAX_GUESSES * tile_size + (MAX_GUESSES - 1) * tile_gap
-    keyboard_top = board_top + board_height + 24
-    key_height = 30
-    key_gap = 6
-    image_height = keyboard_top + 3 * key_height + 2 * key_gap + 20
+    keyboard_top = board_top + board_height + 16
+    key_height = 28
+    key_gap = 5
+    image_height = keyboard_top + 3 * key_height + 2 * key_gap + 43
 
     image = Image.new("RGB", (IMAGE_WIDTH, image_height), BACKGROUND)
+    shadow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    shadow_draw.rounded_rectangle(
+        (10, 13, IMAGE_WIDTH - 10, image_height - 7),
+        radius=18,
+        fill=(0, 0, 0, 145),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+    image = Image.alpha_composite(image.convert("RGBA"), shadow)
     draw = ImageDraw.Draw(image)
-    tile_font = _font(28)
-    key_font = _font(14)
+    card = (9, 8, IMAGE_WIDTH - 9, image_height - 9)
+    draw.rounded_rectangle(card, radius=18, fill=PANEL, outline=PANEL_BORDER, width=2)
+    draw.rounded_rectangle(
+        (13, 12, IMAGE_WIDTH - 13, image_height - 13),
+        radius=15,
+        outline=PANEL_INNER_BORDER,
+        width=1,
+    )
+
+    draw.text(
+        (IMAGE_WIDTH // 2, 29),
+        "WORDLE",
+        fill="#f0f5f9",
+        font=_font(20),
+        anchor="mm",
+    )
+    draw.text(
+        (IMAGE_WIDTH // 2, 49),
+        "DAILY PUZZLE",
+        fill="#91a2b2",
+        font=_font(8),
+        anchor="mm",
+    )
+    draw.line((34, 63, IMAGE_WIDTH - 34, 63), fill="#2b3a49", width=1)
+
+    tile_font = _font(26)
+    key_font = _font(12)
     keyboard_states: dict[str, str] = {}
     priority = {"absent": 0, "present": 1, "correct": 2}
 
@@ -366,11 +404,17 @@ def render_board(guesses: list[str], answer: str) -> Image.Image:
                 ):
                     keyboard_states[letter] = status
 
-            draw.rectangle(
-                (left, top, left + tile_size - 1, top + tile_size - 1),
+            draw.rounded_rectangle(
+                (left, top + 2, left + tile_size, top + tile_size + 2),
+                radius=6,
+                fill="#0b121a",
+            )
+            draw.rounded_rectangle(
+                (left, top, left + tile_size, top + tile_size),
+                radius=6,
                 fill=fill,
                 outline=outline,
-                width=2,
+                width=1,
             )
             if guess is not None:
                 draw.text(
@@ -382,7 +426,7 @@ def render_board(guesses: list[str], answer: str) -> Image.Image:
                 )
 
     keyboard_rows = ("QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM")
-    key_width = 28
+    key_width = 27
     keyboard_row_widths = (
         len(keyboard_rows[0]) * key_width + (len(keyboard_rows[0]) - 1) * 3,
         len(keyboard_rows[1]) * key_width + (len(keyboard_rows[1]) - 1) * 3,
@@ -403,6 +447,11 @@ def render_board(guesses: list[str], answer: str) -> Image.Image:
                 else KEYBOARD
             )
             draw.rounded_rectangle(
+                (left, top + 2, left + key_width, top + key_height + 2),
+                radius=4,
+                fill="#0b121a",
+            )
+            draw.rounded_rectangle(
                 (left, top, left + key_width, top + key_height),
                 radius=4,
                 fill=fill,
@@ -415,7 +464,7 @@ def render_board(guesses: list[str], answer: str) -> Image.Image:
                 anchor="mm",
             )
 
-    return image
+    return image.convert("RGB")
 
 
 def _game_content(game: dict) -> str:
@@ -567,6 +616,18 @@ def register_wordle(
                 if game is None or game["status"] != "active":
                     return
 
+                previous_notice = _pending_invalid_notices.pop(user_id, None)
+                if previous_notice is not None:
+                    try:
+                        await previous_notice.delete()
+                    except discord.NotFound:
+                        pass
+                    except discord.HTTPException as error:
+                        print(
+                            f"[WORDLE] Could not delete the invalid-word "
+                            f"notice for user {user_id}: {error}"
+                        )
+
                 try:
                     words = load_words()
                 except WordListError as error:
@@ -581,8 +642,10 @@ def register_wordle(
                     )
                     return
                 if guess not in words:
-                    await message.channel.send(
-                        "That word isn't in today's allowed word list."
+                    _pending_invalid_notices[user_id] = (
+                        await message.channel.send(
+                            f"{guess} is not in our list of Valid Words"
+                        )
                     )
                     return
 

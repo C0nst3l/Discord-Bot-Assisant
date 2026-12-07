@@ -1,9 +1,12 @@
+import asyncio
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import dg_wordle
 from dg_wordle import (
     _create_game,
     _load_game,
@@ -32,7 +35,9 @@ class WordleScoringTests(unittest.TestCase):
 
     def test_renders_six_guess_board(self):
         image = render_board(["grape"], "grape")
-        self.assertEqual(image.size, (340, 484))
+        self.assertEqual(image.size, (340, 517))
+        self.assertEqual(image.getpixel((170, 8)), (51, 68, 84))
+        self.assertEqual(image.getpixel((56, 81)), (54, 145, 105))
 
 
 class WordleWordListTests(unittest.TestCase):
@@ -105,6 +110,70 @@ class WordleStorageTests(unittest.TestCase):
                 game["guesses"].append("grape")
                 _save_game(1234, day, game)
                 self.assertEqual(_load_game(1234, day), game)
+
+
+class WordleInvalidGuessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_notice_is_deleted_after_next_guess(self):
+        class FakeDMChannel:
+            def __init__(self):
+                self.send = AsyncMock()
+
+        class FakeTree:
+            def command(self, **kwargs):
+                return lambda callback: callback
+
+        def make_message(content, channel):
+            message = Mock(
+                guild=None,
+                channel=channel,
+                author=Mock(id=1234, bot=False),
+                content=content,
+            )
+            message.delete = AsyncMock()
+            return message
+
+        channel = FakeDMChannel()
+        notice = Mock()
+        notice.delete = AsyncMock()
+        channel.send.return_value = notice
+        game = {
+            "status": "active",
+            "guesses": [],
+            "answer": "grape",
+            "board_message_id": None,
+        }
+        user_lock = asyncio.Lock()
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("dg_wordle.discord.DMChannel", FakeDMChannel))
+            stack.enter_context(patch("dg_wordle._pending_invalid_notices", {}))
+            stack.enter_context(
+                patch(
+                    "dg_wordle._current_london_day",
+                    return_value=date(2026, 12, 7),
+                )
+            )
+            stack.enter_context(patch("dg_wordle._load_game", return_value=game))
+            stack.enter_context(patch("dg_wordle._user_lock", return_value=user_lock))
+            stack.enter_context(patch("dg_wordle.load_words", return_value=["grape"]))
+            stack.enter_context(patch("dg_wordle._save_game"))
+            stack.enter_context(
+                patch("dg_wordle._edit_or_send_board", new_callable=AsyncMock)
+            )
+
+            handler = dg_wordle.register_wordle(FakeTree())
+            invalid_guess = make_message("zebra", channel)
+            valid_guess = make_message("grape", channel)
+
+            await handler(invalid_guess)
+            channel.send.assert_awaited_once_with(
+                "zebra is not in our list of Valid Words"
+            )
+
+            await handler(valid_guess)
+            notice.delete.assert_awaited_once()
+            invalid_guess.delete.assert_not_awaited()
+            valid_guess.delete.assert_not_awaited()
 
 
 if __name__ == "__main__":
