@@ -17,6 +17,11 @@ from discord import app_commands
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
 
+if __package__:
+    from .dg_wordle import register_wordle
+else:
+    from dg_wordle import register_wordle
+
 
 # ============================================================
 # CONFIGURATION
@@ -133,7 +138,9 @@ MODULE_COMMANDS = {
         "economy-profile",
         "economy-leaderboard",
     },
-    "daily_games": set(),
+    "daily_games": {
+        "wordle",
+    },
     "counting": {
         "counting-channel",
         "counting-channel-remove",
@@ -1546,6 +1553,7 @@ class AssistantMini(discord.Client):
 
 
 client = AssistantMini()
+wordle_message_handler = register_wordle(client.tree)
 
 
 # ============================================================
@@ -11807,6 +11815,8 @@ async def process_automod_message(message: discord.Message) -> bool:
 
 @client.event
 async def on_message(message: discord.Message):
+    await wordle_message_handler(message)
+
     if await process_automod_message(message):
         return
 
