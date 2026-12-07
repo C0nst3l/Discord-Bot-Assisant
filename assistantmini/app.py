@@ -1273,6 +1273,43 @@ def create_cancelled_giveaway_embed(giveaway: dict):
 
 class AssistantMiniCommandTree(app_commands.CommandTree):
 
+    async def sync_wordle_command(self):
+        command = self.get_command("am-wordle")
+        if command is None:
+            raise RuntimeError(
+                "The /am-wordle application command is not registered locally."
+            )
+
+        application_id = self.client.application_id
+        if application_id is None:
+            raise RuntimeError(
+                "Cannot sync /am-wordle before Discord provides the application ID."
+            )
+
+        registered_commands = await self.fetch_commands()
+        existing_command = next(
+            (
+                registered
+                for registered in registered_commands
+                if registered.name == command.name
+                and registered.type.value == command.type.value
+            ),
+            None
+        )
+        payload = command.to_dict(self)
+
+        if existing_command is None:
+            await self._http.upsert_global_command(
+                application_id,
+                payload
+            )
+        else:
+            await self._http.edit_global_command(
+                application_id,
+                existing_command.id,
+                payload
+            )
+
     async def interaction_check(
         self,
         interaction: discord.Interaction
@@ -1389,11 +1426,21 @@ class AssistantMini(discord.Client):
 
         self.add_view(VerificationView())
 
-        await self.tree.sync()
+        try:
+            await self.tree.sync()
+        except discord.HTTPException as error:
+            if error.code != 50240:
+                raise
 
-        print(
-            f"[COMMANDS] Synced application commands."
-        )
+            await self.tree.sync_wordle_command()
+            print(
+                "[COMMANDS] Synced /am-wordle individually to preserve "
+                "the Activity Entry Point command."
+            )
+        else:
+            print(
+                "[COMMANDS] Synced application commands."
+            )
 
         self.premium_sync_task = asyncio.create_task(
             self.sync_premium_entitlements()
