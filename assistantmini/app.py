@@ -11,9 +11,11 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
+from typing import cast
 
 import discord
 from discord import app_commands
+from discord.types.command import ApplicationCommand as ApplicationCommandPayload
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
 
@@ -1032,9 +1034,19 @@ def get_active_giveaways_for_guild(guild_id: int):
             )
             continue
 
+        stored_guild_id = giveaway.get("guild_id")
+        if isinstance(stored_guild_id, bool) or not isinstance(
+            stored_guild_id,
+            (str, int)
+        ):
+            print(
+                f"[GIVEAWAY {giveaway_id}] Invalid saved guild ID."
+            )
+            continue
+
         try:
-            belongs_to_guild = int(giveaway.get("guild_id")) == guild_id
-        except (TypeError, ValueError):
+            belongs_to_guild = int(stored_guild_id) == guild_id
+        except ValueError:
             print(
                 f"[GIVEAWAY {giveaway_id}] Invalid saved guild ID."
             )
@@ -1292,7 +1304,8 @@ class AssistantMiniCommandTree(app_commands.CommandTree):
                 registered
                 for registered in registered_commands
                 if registered.name == command.name
-                and registered.type.value == command.type.value
+                and registered.type.value
+                == discord.AppCommandType.chat_input.value
             ),
             None
         )
@@ -1301,7 +1314,7 @@ class AssistantMiniCommandTree(app_commands.CommandTree):
         if existing_command is None:
             await self._http.upsert_global_command(
                 application_id,
-                payload
+                cast(ApplicationCommandPayload, payload)
             )
         else:
             await self._http.edit_global_command(
