@@ -60,6 +60,18 @@ class WordleWordListTests(unittest.TestCase):
                 with patch("dg_wordle.DATA_DIRECTORY", root / "missing"):
                     self.assertEqual(load_words(), ["apple"])
 
+    def test_loads_word_list_beside_flattened_module(self):
+        with TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            (root / "dg_wordle_words.json").write_text(
+                '["apple"]',
+                encoding="utf-8",
+            )
+            with patch("dg_wordle.__file__", str(root / "dg_wordle.py")):
+                with patch("dg_wordle.DATA_DIRECTORY", root / "missing"):
+                    with patch("dg_wordle.Path.cwd", return_value=root):
+                        self.assertEqual(load_words(), ["apple"])
+
     def test_daily_word_is_selected_deterministically_from_list_order(self):
         words = ["apple", "grape", "peach"]
         day = date(2026, 12, 7)
@@ -79,6 +91,9 @@ class WordleStorageTests(unittest.TestCase):
             with patch("dg_wordle.DATA_DIRECTORY", data_directory), patch(
                 "dg_wordle.DATABASE_FILE",
                 database_file,
+            ), patch(
+                "dg_wordle._word_list_candidates",
+                return_value=[data_directory / "dg_wordle_words.json"],
             ):
                 answer = get_daily_answer(words, day)
                 self.assertEqual(

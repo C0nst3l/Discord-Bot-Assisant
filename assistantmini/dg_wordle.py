@@ -41,10 +41,14 @@ class WordListError(ValueError):
 
 def _word_list_candidates() -> list[Path]:
     module_directory = Path(__file__).resolve().parent
+    working_directory = Path.cwd()
     candidates = [
         DATA_DIRECTORY / WORD_LIST_FILENAME,
         module_directory / "assistantminidata" / WORD_LIST_FILENAME,
-        Path.cwd() / "assistantminidata" / WORD_LIST_FILENAME,
+        working_directory / "assistantminidata" / WORD_LIST_FILENAME,
+        module_directory / WORD_LIST_FILENAME,
+        module_directory / "assistantmini" / "assistantminidata" / WORD_LIST_FILENAME,
+        working_directory / "assistantmini" / "assistantminidata" / WORD_LIST_FILENAME,
     ]
     return list(dict.fromkeys(candidates))
 
@@ -55,6 +59,13 @@ def _word_list_path() -> Path:
         (path for path in candidates if path.is_file()),
         candidates[0],
     )
+
+
+def _database_file_path() -> Path:
+    word_list_path = _word_list_path()
+    if word_list_path.is_file():
+        return word_list_path.with_name("dg_wordle.db")
+    return DATABASE_FILE
 
 
 def _log_missing_word_list() -> None:
@@ -159,8 +170,9 @@ def score_guess(guess: str, answer: str) -> list[str]:
 
 
 def _database_connection() -> sqlite3.Connection:
-    DATA_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_FILE, timeout=10)
+    database_file = _database_file_path()
+    database_file.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(database_file, timeout=10)
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS dg_wordle_daily_answers (
