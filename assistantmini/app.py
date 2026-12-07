@@ -87,6 +87,7 @@ MODULE_LABELS = {
     "giveaways": "Giveaways",
     "levelling": "Levelling",
     "economy": "Economy",
+    "daily_games": "Daily Games",
     "logging": "Logging",
     "counting": "Counting",
     "automod": "AutoMod",
@@ -132,6 +133,7 @@ MODULE_COMMANDS = {
         "economy-profile",
         "economy-leaderboard",
     },
+    "daily_games": set(),
     "counting": {
         "counting-channel",
         "counting-channel-remove",
@@ -10292,6 +10294,20 @@ async def module_counting_command(
     enabled: bool
 ):
     await set_module_enabled(interaction, "counting", enabled)
+
+
+@client.tree.command(
+    name="module-daily-games",
+    description="Enable or disable the Daily Games module."
+)
+@app_commands.describe(enabled="Whether the Daily Games module is enabled.")
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
+async def module_daily_games_command(
+    interaction: discord.Interaction,
+    enabled: bool
+):
+    await set_module_enabled(interaction, "daily_games", enabled)
 
 
 @client.tree.command(
